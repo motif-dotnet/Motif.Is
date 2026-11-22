@@ -4,7 +4,10 @@ name: Specs
 on:
   push:
     branches: [main]
+    # A change to the top-level docs alone needn't run the specs.
+    paths-ignore: ["*.md"]
   pull_request:
+    paths-ignore: ["*.md"]
   workflow_dispatch:
 
 permissions:
@@ -13,10 +16,34 @@ permissions:
 jobs:
   specs:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
       - name: Specs
-        run: dotnet test Motif.Is.sln -c Release --filter "Kind!=FailureGallery"
+        run: >
+          dotnet test Motif.Is.sln -c Release --filter "Kind!=FailureGallery"
+          --logger "trx;LogFileName=specs.trx" --results-directory results
+      # How many specs there are and how long they take, on the run's page, to keep an eye on as they grow.
+      - name: Summary
+        if: always()
+        shell: pwsh
+        run: |
+          $ms = { param($time) if ($time) { [int]([timespan]$time).TotalMilliseconds } else { 0 } }
+          $lines = @('### Specs', '', '| | Passed | Failed | Skipped | The specs took | The run took |', '|---|---|---|---|---|---|')
+          $all = @()
+          foreach ($file in Get-ChildItem results -Filter *.trx -ErrorAction SilentlyContinue) {
+            $run = ([xml](Get-Content $file.FullName)).TestRun
+            $counts = $run.ResultSummary.Counters
+            $specs = @($run.Results.UnitTestResult)
+            $all += $specs
+            $total = ($specs | ForEach-Object { & $ms $_.duration } | Measure-Object -Sum).Sum
+            $whole = & $ms ([datetime]$run.Times.finish - [datetime]$run.Times.start)
+            $lines += "| $($file.BaseName) | $($counts.passed) | $($counts.failed) | $($counts.notExecuted) | $total ms | $whole ms |"
+          }
+          $lines += '', '| Slowest | Time |', '|---|---|'
+          $lines += $all | Sort-Object { [timespan]$_.duration } -Descending | Select-Object -First 5 |
+            ForEach-Object { "| ``$($_.testName)`` | $(& $ms $_.duration) ms |" }
+          $lines | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
